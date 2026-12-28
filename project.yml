@@ -1,0 +1,20 @@
+name: PhotoCleaner
+options:
+  bundleIdPrefix: com.example
+targets:
+  PhotoCleaner:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources: [Sources]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Чистка фото
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSPhotoLibraryUsageDescription: Нужен доступ к фото, чтобы вы могли разобрать их и удалить лишние.
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
