@@ -31,7 +31,16 @@ struct ContentView: View {
         .task { await library.start() }
     }
 
+    @ViewBuilder
     private var cleaner: some View {
+        if library.isLoading {
+            ProgressView("Читаю галерею…")
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         VStack(spacing: 16) {
             Text("Осталось разобрать: \(library.queue.count)")
                 .foregroundStyle(.secondary)

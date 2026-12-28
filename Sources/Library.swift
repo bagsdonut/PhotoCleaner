@@ -6,8 +6,13 @@ final class Library: ObservableObject {
     @Published var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @Published private(set) var queue: [PHAsset] = []     // ещё не разобранные
     @Published private(set) var marked: [PHAsset] = []    // помеченные на удаление
-    @Published private(set) var markedBytes: Int64 = 0
+    @Published private(set) var isLoading = true
+    @Published private var sizes: [String: Int64] = [:]  // размеры помеченных
     @Published private(set) var history: [(asset: PHAsset, delete: Bool)] = []
+
+    var markedBytes: Int64 {
+        marked.reduce(0) { $0 + (sizes[$1.localIdentifier] ?? 0) }
+    }
 
     private var keptIDs = Set(UserDefaults.standard.stringArray(forKey: "kept") ?? [])
     private var markedIDs = Set(UserDefaults.standard.stringArray(forKey: "marked") ?? [])
@@ -16,28 +21,37 @@ final class Library: ObservableObject {
         if status == .notDetermined {
             status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         }
-        if status == .authorized || status == .limited { load() }
+        if status == .authorized || status == .limited { await load() }
     }
 
-    func load() {
-        let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        let result = PHAsset.fetchAssets(with: .image, options: options)
+    // Галерея читается в фоне, чтобы экран не замирал
+    func load() async {
+        isLoading = true
+        let kept = keptIDs
+        let toDelete = markedIDs
+        let (newQueue, newMarked) = await Task.detached(priority: .userInitiated) {
+            () -> ([PHAsset], [PHAsset]) in
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            let result = PHAsset.fetchAssets(with: .image, options: options)
 
-        var newQueue: [PHAsset] = []
-        var newMarked: [PHAsset] = []
-        result.enumerateObjects { asset, _, _ in
-            let id = asset.localIdentifier
-            if self.markedIDs.contains(id) {
-                newMarked.append(asset)
-            } else if !self.keptIDs.contains(id) {
-                newQueue.append(asset)
+            var queue: [PHAsset] = []
+            var marked: [PHAsset] = []
+            result.enumerateObjects { asset, _, _ in
+                let id = asset.localIdentifier
+                if toDelete.contains(id) {
+                    marked.append(asset)
+                } else if !kept.contains(id) {
+                    queue.append(asset)
+                }
             }
-        }
+            return (queue, marked)
+        }.value
         queue = newQueue
         marked = newMarked
-        markedBytes = newMarked.reduce(0) { $0 + size(of: $1) }
         history = []
+        isLoading = false
+        measure(newMarked)
     }
 
     func decide(_ asset: PHAsset, delete: Bool) {
@@ -46,7 +60,7 @@ final class Library: ObservableObject {
         if delete {
             marked.append(asset)
             markedIDs.insert(asset.localIdentifier)
-            markedBytes += size(of: asset)
+            measure([asset])
         } else {
             keptIDs.insert(asset.localIdentifier)
         }
@@ -86,7 +100,7 @@ final class Library: ObservableObject {
         }
         marked = []
         markedIDs = []
-        markedBytes = 0
+        sizes = [:]
         history = []
         save()
     }
@@ -94,13 +108,12 @@ final class Library: ObservableObject {
     func reviewKeptAgain() {
         keptIDs = []
         save()
-        load()
+        Task { await load() }
     }
 
     private func unmark(_ asset: PHAsset) {
         marked.removeAll { $0.localIdentifier == asset.localIdentifier }
         markedIDs.remove(asset.localIdentifier)
-        markedBytes -= size(of: asset)
     }
 
     private func save() {
@@ -108,10 +121,19 @@ final class Library: ObservableObject {
         UserDefaults.standard.set(Array(markedIDs), forKey: "marked")
     }
 
-    // Примерный размер файла (для счётчика мегабайт)
-    private func size(of asset: PHAsset) -> Int64 {
-        PHAssetResource.assetResources(for: asset).reduce(0) {
-            $0 + (($1.value(forKey: "fileSize") as? Int64) ?? 0)
+    // Считает размеры в фоне (для счётчика мегабайт)
+    private func measure(_ assets: [PHAsset]) {
+        Task.detached(priority: .utility) {
+            var found: [String: Int64] = [:]
+            for asset in assets {
+                found[asset.localIdentifier] = PHAssetResource.assetResources(for: asset).reduce(0) {
+                    $0 + (($1.value(forKey: "fileSize") as? Int64) ?? 0)
+                }
+            }
+            let result = found
+            await MainActor.run {
+                self.sizes.merge(result) { _, new in new }
+            }
         }
     }
 }
